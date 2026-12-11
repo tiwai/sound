@@ -46,6 +46,13 @@ int snd_seq_queue_get_cur_queues(void)
 
 /*----------------------------------------------------------------*/
 
+#define QPTR_DELETING	((void *)-1)
+
+static inline bool is_valid_queue(const struct snd_seq_queue *q)
+{
+	return q && q != QPTR_DELETING;
+}
+
 /* assign queue id and insert to list */
 static int queue_list_add(struct snd_seq_queue *q)
 {
@@ -69,17 +76,29 @@ static struct snd_seq_queue *queue_list_remove(int id, int client)
 
 	guard(spinlock_irqsave)(&queue_list_lock);
 	q = queue_list[id];
-	if (q) {
+	if (is_valid_queue(q)) {
 		guard(spinlock)(&q->owner_lock);
 		if (q->owner == client) {
 			/* found */
 			q->klocked = 1;
-			queue_list[id] = NULL;
+			queue_list[id] = QPTR_DELETING;
 			num_queues--;
 			return q;
 		}
 	}
 	return NULL;
+}
+
+static void queue_list_clear(struct snd_seq_queue *q)
+{
+	int idx;
+
+	guard(spinlock_irqsave)(&queue_list_lock);
+	idx = q->queue;
+	if (idx >= 0 && queue_list[idx] == QPTR_DELETING) {
+		queue_list[idx] = NULL;
+		q->queue = -1;
+	}
 }
 
 /*----------------------------------------------------------------*/
@@ -131,6 +150,7 @@ static void queue_delete(struct snd_seq_queue *q)
 	snd_seq_prioq_delete(&q->tickq);
 	snd_seq_prioq_delete(&q->timeq);
 	snd_seq_timer_delete(&q->timer);
+	queue_list_clear(q);
 
 	kfree(q);
 }
@@ -145,7 +165,7 @@ void snd_seq_queues_delete(void)
 
 	/* clear list */
 	for (i = 0; i < SNDRV_SEQ_MAX_QUEUES; i++) {
-		if (queue_list[i])
+		if (is_valid_queue(queue_list[i]))
 			queue_delete(queue_list[i]);
 	}
 }
@@ -200,8 +220,9 @@ struct snd_seq_queue *queueptr(int queueid)
 		return NULL;
 	guard(spinlock_irqsave)(&queue_list_lock);
 	q = queue_list[queueid];
-	if (q)
-		snd_use_lock_use(&q->use_lock);
+	if (!is_valid_queue(q))
+		return NULL;
+	snd_use_lock_use(&q->use_lock);
 	return q;
 }
 
