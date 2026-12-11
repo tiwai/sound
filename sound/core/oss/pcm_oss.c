@@ -2114,6 +2114,7 @@ static int snd_pcm_oss_set_trigger(struct snd_pcm_oss_file *pcm_oss_file, int tr
 			runtime->start_threshold = runtime->boundary;
 			cmd = SNDRV_PCM_IOCTL_DROP;
 			runtime->oss.prepare = 1;
+			runtime->oss.reset_count++;
 		}
 
 		err = snd_pcm_kernel_ioctl(psubstream, cmd, NULL);
@@ -2138,6 +2139,7 @@ static int snd_pcm_oss_set_trigger(struct snd_pcm_oss_file *pcm_oss_file, int tr
 			runtime->start_threshold = runtime->boundary;
 			cmd = SNDRV_PCM_IOCTL_DROP;
 			runtime->oss.prepare = 1;
+			runtime->oss.reset_count++;
 		}
 
 		err = snd_pcm_kernel_ioctl(csubstream, cmd, NULL);
