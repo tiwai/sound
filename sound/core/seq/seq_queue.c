@@ -398,39 +398,6 @@ int snd_seq_queue_set_owner(int queueid, int client, int locked)
 
 /*----------------------------------------------------------------*/
 
-/* open timer -
- * q->use mutex should be down before calling this function to avoid
- * confliction with snd_seq_queue_use()
- */
-int snd_seq_queue_timer_open(struct snd_seq_queue *queue)
-{
-	int result = 0;
-	struct snd_seq_timer *tmr;
-
-	if (queue == NULL)
-		return -EINVAL;
-	tmr = queue->timer;
-	result = snd_seq_timer_open(queue);
-	if (result < 0) {
-		snd_seq_timer_defaults(tmr);
-		result = snd_seq_timer_open(queue);
-	}
-	return result;
-}
-
-/* close timer -
- * q->use mutex should be down before calling this function
- */
-int snd_seq_queue_timer_close(struct snd_seq_queue *queue)
-{
-	int result = 0;
-
-	if (queue == NULL)
-		return -EINVAL;
-	snd_seq_timer_close(queue);
-	return result;
-}
-
 /* change queue tempo and ppq */
 int snd_seq_queue_timer_set_tempo(int queueid, int client,
 				  struct snd_seq_queue_tempo *info)
