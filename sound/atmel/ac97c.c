@@ -726,14 +726,6 @@ static int atmel_ac97c_probe(struct platform_device *pdev)
 
 	chip = get_chip(card);
 
-	retval = devm_request_irq(&pdev->dev, irq, atmel_ac97c_interrupt, 0, "AC97C", chip);
-	if (retval)
-		return retval;
-
-	chip->irq = irq;
-
-	spin_lock_init(&chip->lock);
-
 	strscpy(card->driver, "Atmel AC97C");
 	strscpy(card->shortname, "Atmel AC97C");
 	strscpy(card->longname, "Atmel AC97 controller");
@@ -752,6 +744,14 @@ static int atmel_ac97c_probe(struct platform_device *pdev)
 				     "failed to get reset GPIO\n");
 
 	atmel_ac97c_reset(chip);
+
+	retval = devm_request_irq(&pdev->dev, irq, atmel_ac97c_interrupt, 0, "AC97C", chip);
+	if (retval)
+		return retval;
+
+	chip->irq = irq;
+
+	spin_lock_init(&chip->lock);
 
 	/* Enable overrun interrupt from codec channel */
 	ac97c_writel(chip, COMR, AC97C_CSR_OVRUN);
