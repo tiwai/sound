@@ -1271,15 +1271,6 @@ static int snd_mixart_probe(struct pci_dev *pci,
 		}
 	}
 
-	if (request_threaded_irq(pci->irq, snd_mixart_interrupt,
-				 snd_mixart_threaded_irq, IRQF_SHARED,
-				 KBUILD_MODNAME, mgr)) {
-		dev_err(&pci->dev, "unable to grab IRQ %d\n", pci->irq);
-		snd_mixart_free(mgr);
-		return -EBUSY;
-	}
-	mgr->irq = pci->irq;
-
 	/* init mailbox  */
 	mgr->msg_fifo_readptr = 0;
 	mgr->msg_fifo_writeptr = 0;
@@ -1291,6 +1282,15 @@ static int snd_mixart_probe(struct pci_dev *pci,
 
 	/* init setup mutex*/
 	mutex_init(&mgr->setup_mutex);
+
+	if (request_threaded_irq(pci->irq, snd_mixart_interrupt,
+				 snd_mixart_threaded_irq, IRQF_SHARED,
+				 KBUILD_MODNAME, mgr)) {
+		dev_err(&pci->dev, "unable to grab IRQ %d\n", pci->irq);
+		snd_mixart_free(mgr);
+		return -EBUSY;
+	}
+	mgr->irq = pci->irq;
 
 	/* card assignment */
 	mgr->num_cards = MIXART_MAX_CARDS; /* 4  FIXME: configurable? */
