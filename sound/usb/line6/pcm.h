@@ -75,7 +75,6 @@ enum {
 /* misc bit flags for PCM operation */
 enum {
 	LINE6_FLAG_PAUSE_PLAYBACK,
-	LINE6_FLAG_PREPARED,
 };
 
 struct line6_pcm_properties {

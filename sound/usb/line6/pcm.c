@@ -258,8 +258,6 @@ int snd_line6_trigger(struct snd_pcm_substream *substream, int cmd)
 	struct snd_pcm_substream *s;
 	int err;
 
-	clear_bit(LINE6_FLAG_PREPARED, &line6pcm->flags);
-
 	snd_pcm_group_for_each_entry(s, substream) {
 		if (s->pcm->card != substream->pcm->card)
 			continue;
@@ -646,14 +644,11 @@ int snd_line6_prepare(struct snd_pcm_substream *substream)
 	 */
 	line6_kill_audio_urbs(line6pcm, pstr, true);
 
-	if (!test_and_set_bit(LINE6_FLAG_PREPARED, &line6pcm->flags)) {
-		line6pcm->out.count = 0;
-		line6pcm->out.pos = 0;
-		line6pcm->out.pos_done = 0;
-		line6pcm->out.bytes = 0;
-		line6pcm->in.count = 0;
-		line6pcm->in.pos_done = 0;
-		line6pcm->in.bytes = 0;
+	scoped_guard(spinlock_irqsave, &pstr->lock) {
+		pstr->count = 0;
+		pstr->pos = 0;
+		pstr->pos_done = 0;
+		pstr->bytes = 0;
 	}
 
 	return 0;
