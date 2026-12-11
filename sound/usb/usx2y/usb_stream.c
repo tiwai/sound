@@ -770,9 +770,13 @@ void usb_stream_stop(struct usb_stream_kernel *sk)
 	if (!sk->s)
 		return;
 	for (u = 0; u < USB_STREAM_NURBS; ++u) {
-		usb_kill_urb(sk->inurb[u]);
-		usb_kill_urb(sk->outurb[u]);
+		usb_poison_urb(sk->inurb[u]);
+		usb_poison_urb(sk->outurb[u]);
 	}
 	sk->s->state = usb_stream_stopped;
+	for (u = 0; u < USB_STREAM_NURBS; ++u) {
+		usb_unpoison_urb(sk->inurb[u]);
+		usb_unpoison_urb(sk->outurb[u]);
+	}
 	msleep(400);
 }
