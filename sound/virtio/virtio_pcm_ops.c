@@ -280,9 +280,6 @@ static int virtsnd_pcm_prepare(struct snd_pcm_substream *substream)
 				vss->sid);
 			return -EBADFD;
 		}
-
-		vss->buffer_bytes = snd_pcm_lib_buffer_bytes(substream);
-		vss->hw_ptr = 0;
 	} else {
 		struct snd_pcm_runtime *runtime = substream->runtime;
 		unsigned int buffer_bytes = snd_pcm_lib_buffer_bytes(substream);
@@ -295,6 +292,9 @@ static int virtsnd_pcm_prepare(struct snd_pcm_substream *substream)
 		if (rc)
 			return rc;
 	}
+
+	vss->buffer_bytes = snd_pcm_lib_buffer_bytes(substream);
+	vss->hw_ptr = 0;
 
 	vss->xfer_xrun = false;
 	vss->suspended = false;
