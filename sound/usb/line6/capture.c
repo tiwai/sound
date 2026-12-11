@@ -180,9 +180,10 @@ static bool handle_audio_in(struct urb *urb)
 		fsize = fin->actual_length;
 
 		if (fsize > line6pcm->max_packet_size_in) {
-			dev_err(line6pcm->line6->ifcdev,
-				"driver and/or device bug: packet too large (%d > %d)\n",
-				fsize, line6pcm->max_packet_size_in);
+			dev_err_ratelimited(line6pcm->line6->ifcdev,
+					    "driver and/or device bug: packet too large (%d > %d)\n",
+					    fsize, line6pcm->max_packet_size_in);
+			continue;
 		}
 
 		length += fsize;
