@@ -4831,6 +4831,227 @@ static int taichi_es9219_controls_create(struct usb_mixer_interface *mixer)
 	return 0;
 }
 
+/*
+ * EPOS / Sennheiser GSX 1000 v2
+ *
+ * The volume ring does not report its direction: it sends HID Vol+/Vol-
+ * until the host volume written to FU 12 matches the ring position, and the
+ * display shows the host volume on the Windows audio-taper scale.  The
+ * descriptor claims 1 dB resolution, but Windows writes fractional dB values,
+ * so a 1 dB grid never lands on the value the device expects.
+ *
+ * Replace the FU 12 volume with a 0..100 control on the Windows scale.
+ */
+#define SND_GSX1000_CTRL_IFNUM	3
+#define SND_GSX1000_FU_ID	12
+#define SND_GSX1000_VOL_STEPS	100
+#define SND_GSX1000_VOL_DEFAULT	60
+
+/* Volume per percent in 1/256 dB, as written by the Windows inbox driver */
+static const s16 snd_gsx1000_vol_table[SND_GSX1000_VOL_STEPS + 1] = {
+	-18944, -15718, -13978, -12781, -11866, -11126, -10505, -9969, -9498, -9078,
+	-8699, -8354, -8037, -7743, -7471, -7216, -6977, -6751, -6538, -6336,
+	-6144, -5961, -5787, -5620, -5459, -5305, -5157, -5014, -4877, -4744,
+	-4615, -4491, -4370, -4253, -4140, -4029, -3922, -3818, -3716, -3617,
+	-3520, -3426, -3334, -3244, -3156, -3070, -2986, -2904, -2823, -2744,
+	-2667, -2591, -2517, -2444, -2372, -2301, -2232, -2164, -2098, -2032,
+	-1967, -1904, -1841, -1780, -1719, -1660, -1601, -1543, -1486, -1430,
+	-1375, -1320, -1266, -1213, -1161, -1109, -1058, -1008, -958, -909,
+	-860, -812, -765, -718, -672, -627, -582, -537, -493, -449,
+	-406, -364, -321, -280, -238, -198, -157, -117, -78, -38,
+	0,
+};
+
+/*
+ * dB scale of the table above, a piecewise fit within 0.13 dB.  alsa-lib
+ * limits a DB_RANGE to 256 bytes, so it cannot have one item per step.
+ */
+static const DECLARE_TLV_DB_RANGE(snd_gsx1000_vol_tlv,
+	0, 1, TLV_DB_SCALE_ITEM(-7400, 1260, 0),
+	2, 3, TLV_DB_SCALE_ITEM(-5460, 467, 0),
+	4, 6, TLV_DB_SCALE_ITEM(-4624, 266, 0),
+	7, 10, TLV_DB_SCALE_ITEM(-3885, 165, 0),
+	11, 16, TLV_DB_SCALE_ITEM(-3251, 107, 0),
+	17, 24, TLV_DB_SCALE_ITEM(-2627, 72, 0),
+	25, 36, TLV_DB_SCALE_ITEM(-2060, 49, 0),
+	37, 51, TLV_DB_SCALE_ITEM(-1481, 34, 0),
+	52, 73, TLV_DB_SCALE_ITEM(-971, 24, 0),
+	74, 100, TLV_DB_SCALE_ITEM(-442, 17, 0),
+);
+
+struct snd_gsx1000_vol {
+	struct usb_mixer_elem_list list;	/* kctl private data */
+	struct mutex lock;			/* serializes value and USB writes */
+	unsigned int value;			/* 0..SND_GSX1000_VOL_STEPS */
+	bool synced;				/* the device holds value */
+};
+
+#define to_gsx1000_vol(l)	container_of(l, struct snd_gsx1000_vol, list)
+
+/*
+ * Caller holds a snd_usb_lock reference and vol->lock, taken in that order:
+ * the lock reference may autoresume the device, and resume calls
+ * snd_gsx1000_vol_resume(), which takes vol->lock.
+ */
+static int snd_gsx1000_vol_write(struct snd_gsx1000_vol *vol, unsigned int value)
+{
+	struct snd_usb_audio *chip = vol->list.mixer->chip;
+	__le16 buf;
+	int ch, err;
+
+	/*
+	 * Windows writes the same value to channels 1 and 2 and leaves the
+	 * master channel alone, so expose a single value and do the same.
+	 */
+	buf = cpu_to_le16((u16)snd_gsx1000_vol_table[value]);
+	/* A failed write may leave one channel changed; write both next time */
+	vol->synced = false;
+	for (ch = 0; ch < 2; ch++) {
+		err = snd_usb_ctl_msg(chip->dev, usb_sndctrlpipe(chip->dev, 0),
+				      UAC_SET_CUR,
+				      USB_RECIP_INTERFACE | USB_TYPE_CLASS | USB_DIR_OUT,
+				      (UAC_FU_VOLUME << 8) | (ch + 1),
+				      (SND_GSX1000_FU_ID << 8) | SND_GSX1000_CTRL_IFNUM,
+				      &buf, sizeof(buf));
+		if (err < 0)
+			return err;
+	}
+	vol->synced = true;
+	return 0;
+}
+
+/* Returns 1 if the value changed, 0 if not, or a negative error */
+static int __snd_gsx1000_vol_set(struct snd_gsx1000_vol *vol, unsigned int value)
+{
+	int err;
+
+	lockdep_assert_held(&vol->lock);
+	if (value == vol->value && vol->synced)
+		return 0;
+	err = snd_gsx1000_vol_write(vol, value);
+	if (err < 0)
+		return err;
+	if (value == vol->value)
+		return 0;
+	/* snd_gsx1000_vol_get() reads it without vol->lock */
+	WRITE_ONCE(vol->value, value);
+	return 1;
+}
+
+static int snd_gsx1000_vol_set(struct snd_gsx1000_vol *vol, unsigned int value)
+{
+	CLASS(snd_usb_lock, pm)(vol->list.mixer->chip);
+	if (pm.err < 0)
+		return pm.err;
+
+	guard(mutex)(&vol->lock);
+	return __snd_gsx1000_vol_set(vol, value);
+}
+
+static int snd_gsx1000_vol_info(struct snd_kcontrol *kcontrol,
+				struct snd_ctl_elem_info *uinfo)
+{
+	uinfo->type = SNDRV_CTL_ELEM_TYPE_INTEGER;
+	uinfo->count = 1;
+	uinfo->value.integer.min = 0;
+	uinfo->value.integer.max = SND_GSX1000_VOL_STEPS;
+	uinfo->value.integer.step = 1;
+	return 0;
+}
+
+static int snd_gsx1000_vol_get(struct snd_kcontrol *kcontrol,
+			       struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_gsx1000_vol *vol = to_gsx1000_vol(snd_kcontrol_chip(kcontrol));
+
+	ucontrol->value.integer.value[0] = READ_ONCE(vol->value);
+	return 0;
+}
+
+static int snd_gsx1000_vol_put(struct snd_kcontrol *kcontrol,
+			       struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_gsx1000_vol *vol = to_gsx1000_vol(snd_kcontrol_chip(kcontrol));
+	long value = ucontrol->value.integer.value[0];
+
+	if (value < 0 || value > SND_GSX1000_VOL_STEPS)
+		return -EINVAL;
+	return snd_gsx1000_vol_set(vol, value);
+}
+
+static int snd_gsx1000_vol_resume(struct usb_mixer_elem_list *list)
+{
+	struct snd_gsx1000_vol *vol = to_gsx1000_vol(list);
+
+	/* Resume holds chip->active, so this does not autoresume again */
+	CLASS(snd_usb_lock, pm)(list->mixer->chip);
+	if (pm.err < 0)
+		return pm.err;
+
+	guard(mutex)(&vol->lock);
+	return snd_gsx1000_vol_write(vol, vol->value);
+}
+
+static const struct snd_kcontrol_new snd_gsx1000_vol_control = {
+	.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+	.name = "PCM Playback Volume",
+	.access = SNDRV_CTL_ELEM_ACCESS_READWRITE |
+		  SNDRV_CTL_ELEM_ACCESS_TLV_READ,
+	.info = snd_gsx1000_vol_info,
+	.get = snd_gsx1000_vol_get,
+	.put = snd_gsx1000_vol_put,
+	.tlv = { .p = snd_gsx1000_vol_tlv },
+};
+
+static void snd_gsx1000_vol_free(struct snd_kcontrol *kctl)
+{
+	struct snd_gsx1000_vol *vol = to_gsx1000_vol(snd_kcontrol_chip(kctl));
+
+	mutex_destroy(&vol->lock);
+	kfree(vol);
+	kctl->private_data = NULL;
+}
+
+static int snd_gsx1000_controls_create(struct usb_mixer_interface *mixer)
+{
+	struct snd_gsx1000_vol *vol;
+	struct snd_kcontrol *kctl;
+	int err;
+
+	if (mixer->hostif->desc.bInterfaceNumber != SND_GSX1000_CTRL_IFNUM)
+		return 0;
+
+	vol = kzalloc_obj(*vol);
+	if (!vol)
+		return -ENOMEM;
+
+	vol->list.mixer = mixer;
+	vol->list.id = SND_GSX1000_FU_ID;
+	vol->list.resume = snd_gsx1000_vol_resume;
+	vol->value = SND_GSX1000_VOL_DEFAULT;
+	mutex_init(&vol->lock);
+
+	kctl = snd_ctl_new1(&snd_gsx1000_vol_control, &vol->list);
+	if (!kctl) {
+		mutex_destroy(&vol->lock);
+		kfree(vol);
+		return -ENOMEM;
+	}
+	kctl->private_free = snd_gsx1000_vol_free;
+
+	/* On failure the control is freed together with vol */
+	err = snd_usb_mixer_add_list(&vol->list, kctl, false, true);
+	if (err < 0)
+		return err;
+
+	/* The device falls back to -1 dB on reconnect; make it match the control */
+	err = snd_gsx1000_vol_resume(&vol->list);
+	if (err < 0)
+		usb_audio_warn(mixer->chip,
+			       "GSX 1000: cannot set initial volume: %d\n", err);
+	return 0;
+}
+
 int snd_usb_mixer_apply_create_quirk(struct usb_mixer_interface *mixer)
 {
 	int err = 0;
@@ -5035,6 +5256,9 @@ int snd_usb_mixer_apply_create_quirk(struct usb_mixer_interface *mixer)
 		break;
 	case USB_ID(0x1c75, 0xaf02): /* Arturia AudioFuse */
 		err = snd_audiofuse_controls_create(mixer);
+		break;
+	case USB_ID(0x1395, 0x00b1): /* EPOS GSX 1000 v2 */
+		err = snd_gsx1000_controls_create(mixer);
 		break;
 	}
 
