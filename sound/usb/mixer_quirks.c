@@ -606,9 +606,10 @@ static bool snd_dualsense_ih_match(struct input_handler *handler,
 	return false;
 }
 
-static int snd_dualsense_ih_connect(struct input_handler *handler,
-				    struct input_dev *dev,
-				    const struct input_device_id *id)
+/* Generic input handle connect/disconnect for mixer quirks */
+static int snd_usb_ih_connect(struct input_handler *handler,
+			      struct input_dev *dev,
+			      const struct input_device_id *id)
 {
 	struct input_handle *handle;
 	int err;
@@ -638,7 +639,7 @@ err_free:
 	return err;
 }
 
-static void snd_dualsense_ih_disconnect(struct input_handle *handle)
+static void snd_usb_ih_disconnect(struct input_handle *handle)
 {
 	input_close_device(handle);
 	input_unregister_handle(handle);
@@ -750,8 +751,8 @@ static int snd_dualsense_jack_create(struct usb_mixer_interface *mixer,
 
 	mei->ih.event = snd_dualsense_ih_event;
 	mei->ih.match = snd_dualsense_ih_match;
-	mei->ih.connect = snd_dualsense_ih_connect;
-	mei->ih.disconnect = snd_dualsense_ih_disconnect;
+	mei->ih.connect = snd_usb_ih_connect;
+	mei->ih.disconnect = snd_usb_ih_disconnect;
 	mei->ih.start = snd_dualsense_ih_start;
 	mei->ih.name = name;
 	mei->ih.id_table = mei->id_table;
